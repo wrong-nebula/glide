@@ -5,6 +5,7 @@ import Foundation
 /// speaking newline-delimited JSON (NDJSON) between `GlideApp`, `glide` CLI, and `raycast-glide`.
 public final class DaemonServer: @unchecked Sendable {
     public let socketPath: String
+    public var uiKeyPath: String { UIKeyManager.keyPath(forSocket: socketPath) }
     private let dispatcher: DaemonDispatcher
     private var serverFD: Int32 = -1
     private var isRunning = false
@@ -52,6 +53,10 @@ public final class DaemonServer: @unchecked Sendable {
             throw NSError(domain: "GlideIPC", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "listen() failed"])
         }
 
+        let key = UIKeyManager.generateKey()
+        try UIKeyManager.writeKey(key, to: uiKeyPath)
+        dispatcher.setUIKey(key)
+
         serverFD = fd
         isRunning = true
 
@@ -67,6 +72,8 @@ public final class DaemonServer: @unchecked Sendable {
             serverFD = -1
         }
         unlink(socketPath)
+        dispatcher.setUIKey(nil)
+        UIKeyManager.removeKey(at: uiKeyPath)
     }
 
     private func acceptLoop() {

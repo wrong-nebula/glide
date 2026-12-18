@@ -93,11 +93,11 @@ public enum InputExecutor {
             return finish(ok, ok ? "Typed \(text.count) characters." : "Typing failed.", false)
 
         case .press(let chord):
-            let ok = postChord(chord, pid: preferBackground && pid > 0 ? pid : nil)
+            let ok = await postChord(chord, pid: preferBackground && pid > 0 ? pid : nil)
             return finish(ok, ok ? "Pressed \(chord)." : "Unknown key chord '\(chord)'.", preferBackground && pid > 0)
 
         case .hold(let key, let seconds):
-            guard let keyCode = keyCodeMap[key.lowercased()] else {
+            guard let keyCode = await resolveKeyCode(for: key.lowercased()) else {
                 return finish(false, "Unknown key '\(key)'.", false)
             }
             let source = CGEventSource(stateID: .hidSystemState)
@@ -233,7 +233,7 @@ public enum InputExecutor {
         return true
     }
 
-    private static func postChord(_ chord: String, pid: Int32?) -> Bool {
+    private static func postChord(_ chord: String, pid: Int32?) async -> Bool {
         let parts = chord.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
         var flags: CGEventFlags = []
         var keyName: String?
@@ -248,7 +248,7 @@ public enum InputExecutor {
             default: keyName = p
             }
         }
-        guard let keyName, let code = keyCodeMap[keyName] else { return false }
+        guard let keyName, let code = await resolveKeyCode(for: keyName) else { return false }
         let src = CGEventSource(stateID: .hidSystemState)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else {
@@ -276,6 +276,18 @@ public enum InputExecutor {
         return true
     }
 
+    /// Resolves a key name using the active macOS keyboard layout (so `cmd+a` stays `a` on AZERTY/QWERTZ),
+    /// falling back to fixed US QWERTY virtual keycodes for named keys or headless environments.
+    public static func resolveKeyCode(for keyName: String) async -> CGKeyCode? {
+        let lower = keyName.lowercased()
+        if lower.count == 1, let ch = lower.first, ch.isASCII {
+            if let mapped = await KeyboardLayoutResolver.shared.keyCode(for: ch) {
+                return mapped
+            }
+        }
+        return keyCodeMap[lower]
+    }
+
     private static let keyCodeMap: [String: CGKeyCode] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
         "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
@@ -288,4 +300,72 @@ public enum InputExecutor {
         "forwarddelete": 117, "f4": 118, "end": 119, "f2": 120, "pagedown": 121, "f1": 122,
         "left": 123, "right": 124, "down": 125, "up": 126,
     ]
+}
+
+/// Cached character-to-virtual-keycode resolver using Carbon HIToolbox (`TIS` + `UCKeyTranslate`).
+@MainActor
+private final class KeyboardLayoutResolver {
+    static let shared = KeyboardLayoutResolver()
+
+    private var cachedSourceID: String?
+    private var cachedMap: [Character: CGKeyCode] = [:]
+
+    func keyCode(for char: Character) -> CGKeyCode? {
+        guard let source = currentLayoutSource() else { return nil }
+        let sourceID = layoutID(for: source)
+        if sourceID != cachedSourceID {
+            cachedSourceID = sourceID
+            cachedMap = buildMap(from: source)
+        }
+        return cachedMap[char]
+    }
+
+    private func currentLayoutSource() -> TISInputSource? {
+        if let current = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+           TISGetInputSourceProperty(current, kTISPropertyUnicodeKeyLayoutData) != nil {
+            return current
+        }
+        return TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+    }
+
+    private func layoutID(for source: TISInputSource) -> String {
+        guard let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
+        return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+    }
+
+    private func buildMap(from source: TISInputSource) -> [Character: CGKeyCode] {
+        guard let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        var map: [Character: CGKeyCode] = [:]
+        let kbdType = UInt32(LMGetKbdType())
+
+        data.withUnsafeBytes { raw in
+            guard let layoutPtr = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+            for code in UInt16(0)..<UInt16(128) {
+                // Skip numpad / modifier / function ranges so main-row keys win.
+                if (65...92).contains(code) || (96...126).contains(code) { continue }
+                var deadKeyState: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var actualLen = 0
+                let status = UCKeyTranslate(
+                    layoutPtr,
+                    code,
+                    UInt16(kUCKeyActionDown),
+                    0,
+                    kbdType,
+                    OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                    &deadKeyState,
+                    chars.count,
+                    &actualLen,
+                    &chars
+                )
+                guard status == noErr, actualLen == 1, let scalar = UnicodeScalar(chars[0]) else { continue }
+                let ch = Character(String(scalar).lowercased())
+                if map[ch] == nil {
+                    map[ch] = CGKeyCode(code)
+                }
+            }
+        }
+        return map
+    }
 }
