@@ -21,6 +21,26 @@ struct GlideSelfTest {
     }
 
     static func main() async {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--fuzz") {
+            let (p, f, notes) = await FuzzAndAudit.runFuzz()
+            for n in notes { print(n) }
+            print("GlideFuzz: \(p) passed, \(f) failed")
+            if f > 0 { exit(1) }
+            return
+        }
+        if let idx = args.firstIndex(of: "--voice-audit"), idx + 1 < args.count {
+            let manifest = args[idx + 1]
+            let models: [String]
+            if let mIdx = args.firstIndex(of: "--models"), mIdx + 1 < args.count {
+                models = args[mIdx + 1].split(separator: ",").map(String.init)
+            } else {
+                models = ["ultra"]
+            }
+            await FuzzAndAudit.runVoiceAudit(manifestPath: manifest, modelNames: models)
+            return
+        }
+
         testActionCommandDSL()
         await testLocalCommandRouter()
         await testSafetyGate()
@@ -61,6 +81,13 @@ struct GlideSelfTest {
         expect(ActionCommand.parse(line: "open raycast://confetti") == .raycast("raycast://confetti"), "parse raycast url")
         expect(ActionCommand.parse(line: "1. done \"All set\"") == .done("All set"), "strip numbered bullet")
         expect(ActionCommand.parse(line: "```") == nil, "ignore code fence")
+        expect(ActionCommand.parse(line: "move nan 0") == nil, "reject NaN move coords")
+        expect(ActionCommand.parse(line: "drag 0 inf 1 2") == nil, "reject Inf drag coords")
+        if case .clickPoint = ActionCommand.parse(line: "click nan 0") {
+            expect(false, "click nan 0 must not parse as clickPoint")
+        } else {
+            expect(true, "click nan 0 does not parse as clickPoint")
+        }
     }
 
     static func testLocalCommandRouter() async {
@@ -623,6 +650,8 @@ struct GlideSelfTest {
     static func testDictationAndAddressFilter() async {
         expect(DictationEngine.clean("[BLANK_AUDIO] um hello comma the comma is very very good period new line test test") == "hello, the comma is very very good.\nTest", "dictation clean handles tags, fillers, punct, guarded article, stutters")
         expect(DictationEngine.clean("meet at three no wait four") == "meet at four", "dictation clean handles self-correction")
+        expect(DictationEngine.clean("Um, hello, comma world period") == "hello, world.", "dictation clean deduplicates ASR comma before spoken comma")
+        expect(FluidAudioSTT.rms(of: [Float](repeating: 0, count: 1600)) < FluidAudioSTT.silenceRMSThreshold, "silence RMS is below threshold")
 
         let session = DictationSession()
         let a1 = await session.handle("um hello world", style: .clean)

@@ -124,6 +124,11 @@ public actor SafetyGate {
 
     /// NFKC -> strip hidden/bidi/format chars -> NFD -> strip combining marks -> lowercase -> collapse spaces.
     public static func fold(_ text: String) -> String {
+        if text.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) {
+            return text.lowercased()
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+        }
         let nfkc = text.precomposedStringWithCompatibilityMapping
         var stripped = String.UnicodeScalarView()
         stripped.reserveCapacity(nfkc.unicodeScalars.count)
@@ -249,6 +254,20 @@ public actor SafetyGate {
             if (text.contains("\n") || text.contains("\r")) && Self.shouldGateReturn(snapshot: snapshot) {
                 return .confirm(reason: "Typed text contains a line break in \(snapshot?.appName ?? "this app") and may submit/send.", riskLevel: .medium)
             }
+        }
+
+        // Reject non-finite or absurdly out-of-range coordinates before any Int conversion.
+        switch command {
+        case .clickPoint(let x, let y, _, _), .move(let x, let y):
+            if !x.isFinite || !y.isFinite || abs(x) > 65_536 || abs(y) > 65_536 {
+                return .deny(reason: "Rejected invalid screen coordinates.")
+            }
+        case .drag(let x1, let y1, let x2, let y2):
+            if ![x1, y1, x2, y2].allSatisfy({ $0.isFinite && abs($0) <= 65_536 }) {
+                return .deny(reason: "Rejected invalid drag coordinates.")
+            }
+        default:
+            break
         }
 
         // Reject clicks onto Glide's own overlay; classify raw clickPoint against smallest element or sensitive app.

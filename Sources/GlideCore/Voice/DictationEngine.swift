@@ -97,25 +97,26 @@ public enum DictationEngine {
         }
 
         // 2. Apply self-correction markers ("meet at three no wait four" -> "meet at four").
+        let filteredBare = filtered.map(bare)
         var corrected: [String] = []
+        var correctedBare: [String] = []
         var i = 0
         while i < filtered.count {
             var matchedMarkerLen = 0
             for marker in correctionMarkers {
-                if i + marker.count <= filtered.count {
-                    let slice = filtered[i..<(i + marker.count)].map(bare)
-                    if slice == marker {
-                        matchedMarkerLen = marker.count
-                        break
-                    }
+                if i + marker.count <= filtered.count && Array(filteredBare[i..<(i + marker.count)]) == marker {
+                    matchedMarkerLen = marker.count
+                    break
                 }
             }
             if matchedMarkerLen > 0 && !corrected.isEmpty && i + matchedMarkerLen < filtered.count {
                 // Drop the immediately preceding token that is being corrected.
                 corrected.removeLast()
+                correctedBare.removeLast()
                 i += matchedMarkerLen
             } else {
                 corrected.append(filtered[i])
+                correctedBare.append(filteredBare[i])
                 i += 1
             }
         }
@@ -128,9 +129,8 @@ public enum DictationEngine {
             var matchedPunct: (len: Int, mark: String)?
             for (phrase, mark) in spokenPunctuation {
                 guard i + phrase.count <= corrected.count else { continue }
-                let slice = corrected[i..<(i + phrase.count)].map(bare)
-                guard slice == phrase else { continue }
-                if phrase.count == 1, guardedPunctWords.contains(phrase[0]), i > 0, articles.contains(bare(corrected[i - 1])) {
+                guard Array(correctedBare[i..<(i + phrase.count)]) == phrase else { continue }
+                if phrase.count == 1, guardedPunctWords.contains(phrase[0]), i > 0, articles.contains(correctedBare[i - 1]) {
                     continue
                 }
                 matchedPunct = (phrase.count, mark)
@@ -144,6 +144,11 @@ public enum DictationEngine {
                     capitalizeNext = true
                 } else {
                     out = out.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+                    // Avoid duplicate punctuation when ASR already inserted a comma/period before the spoken word ("hello, comma").
+                    while let last = out.last,
+                          (last == mp.mark.first || (",;:".contains(last) && ",;:.!?".contains(mp.mark.first!))) {
+                        out.removeLast()
+                    }
                     out += mp.mark
                     if mp.mark == "." || mp.mark == "!" || mp.mark == "?" {
                         capitalizeNext = true

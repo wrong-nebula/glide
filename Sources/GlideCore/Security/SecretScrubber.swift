@@ -48,12 +48,13 @@ public enum SecretScrubber {
         Rule(#"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b"#),
         // JWTs.
         Rule(#"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"#),
-        // .env-style assignments (UPPER_CASE_SECRET=value).
-        Rule(#"(\b(?:[A-Z][A-Z0-9]*_)*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|APIKEY|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)(?:_[A-Z0-9]+)*["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"']{4,}"#, template: "$1\(marker)"),
+        // .env-style assignments (UPPER_CASE_SECRET=value). Anchored at identifier start with bounded length to avoid backtracking.
+        Rule(#"((?<![A-Z0-9_])(?:[A-Z0-9]{1,30}_){0,6}(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|APIKEY|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)(?:_[A-Z0-9]{1,30}){0,4}["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"']{4,}"#, template: "$1\(marker)"),
         // CLI flags (--password x, --token=x).
         Rule(#"((?<![\w\-])--?(?:password|passwd|pwd|pass|token|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(?:=|\s+))(?!\[REDACTED\])[^\s'"]+"#, template: "$1\(marker)", options: .caseInsensitive),
     ].compactMap { $0 }
 
+    private static let nonWhitespaceRegex = try? NSRegularExpression(pattern: #"\S+"#)
     private static let cardRegex = try? NSRegularExpression(pattern: #"(?<![\d\-])\d(?:[ \-]?\d){12,18}(?![\d\-])"#)
     private static let cardBrandRegex = try? NSRegularExpression(pattern: #"^(?:4|5[1-5]|2[2-7]|3[47]|35|30[0-5]|36|38|6(?:011|5|4[4-9]))"#)
     private static let cardGroupedRegex = try? NSRegularExpression(pattern: #"^(?:\d{4}(?:[ \-]\d{4})*(?:[ \-]\d{1,4})?|\d{4}[ \-]\d{6}[ \-]\d{4,5})$"#)
@@ -102,7 +103,7 @@ public enum SecretScrubber {
     /// Masks `scheme://user:pass@host` while preserving paths like `https://medium.com/@user`.
     private static func scrubURLCredentials(_ text: String) -> String {
         guard text.contains("://"), text.contains("@") else { return text }
-        guard let tokenRe = try? NSRegularExpression(pattern: #"\S+"#) else { return text }
+        guard let tokenRe = nonWhitespaceRegex else { return text }
         let ns = text as NSString
         let matches = tokenRe.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }

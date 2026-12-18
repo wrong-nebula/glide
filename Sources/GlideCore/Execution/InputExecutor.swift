@@ -47,6 +47,9 @@ public enum InputExecutor {
             return finish(ok, ok ? "Clicked \"\(el.label)\" (#\(idx))." : "Failed to click #\(idx).", false)
 
         case .clickPoint(let x, let y, let clicks, let button):
+            guard x.isFinite, y.isFinite, abs(x) <= 65_536, abs(y) <= 65_536 else {
+                return finish(false, "Invalid click coordinates.", false)
+            }
             if clicks == 1 && button == "left" && preferBackground && pid > 0 {
                 if let ax = AccessibilityReader.elementAtPoint(pid: pid, x: x, y: y),
                    AccessibilityReader.press(ax) {
@@ -73,10 +76,16 @@ public enum InputExecutor {
             return finish(false, "No visible control matched '\(label)'.", false)
 
         case .move(let x, let y):
+            guard x.isFinite, y.isFinite, abs(x) <= 65_536, abs(y) <= 65_536 else {
+                return finish(false, "Invalid move coordinates.", false)
+            }
             let ok = postMouseMove(x: x, y: y)
             return finish(ok, ok ? "Moved pointer to (\(Int(x)),\(Int(y)))." : "Move failed.", false)
 
         case .drag(let x1, let y1, let x2, let y2):
+            guard [x1, y1, x2, y2].allSatisfy({ $0.isFinite && abs($0) <= 65_536 }) else {
+                return finish(false, "Invalid drag coordinates.", false)
+            }
             let ok = await postDrag(x1: x1, y1: y1, x2: x2, y2: y2)
             return finish(ok, ok ? "Dragged (\(Int(x1)),\(Int(y1))) → (\(Int(x2)),\(Int(y2)))." : "Drag failed.", false)
 
